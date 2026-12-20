@@ -11,7 +11,7 @@ export const BRAINS = [
 const mins = (ms) => Math.max(1, Math.round(ms / 60_000));
 
 /**
- * s: { version, update?: {version, headline}, listening, micMuted, micFixed (no level to mute), visible, track?: {name, artist, playing},
+ * s: { version, platform (process.platform), update?: {version, headline}, listening, micMuted, micFixed (no level to mute), visible, track?: {name, artist, playing},
  *      focusEnds (0 = off), prefs: {sessions, meetings, music, water, bed, health, muted, speak, awake, provider},
  *      perms: {microphone, accessibility, screen, camera} (true, false, or undefined = unknown) }
  * a: the actions, by name (see main.mjs).
@@ -32,7 +32,7 @@ export function menuItems(s, a, now = Date.now()) {
 
     { label: 'Bob is listening', type: 'checkbox', checked: s.listening, accelerator: 'CommandOrControl+Shift+Space', click: a.listen },
     { label: 'Type to Bob', click: a.type },
-    { label: 'Hold fn anywhere to dictate', enabled: false },
+    { label: s.platform === 'win32' ? 'Hold Ctrl+Win anywhere to dictate' : 'Hold fn anywhere to dictate', enabled: false },
     { label: 'What can Bob do?', submenu: ASK.map((t) => ({ label: `"${t}"`, click: () => a.ask(t) })) },
     { type: 'separator' },
 

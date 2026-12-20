@@ -11,7 +11,7 @@ import { stayAwake, Work } from './awake.ts';
 import { watchAgents } from './agents.ts';
 import { chat, describeNow, isBusy, type Activity } from './brain.ts';
 import { macCommand, runMac } from './mac.ts';
-import { act, answer, ask, HandsError, holdCursor, instant, openSetup, runTask, sayAtCursor, stop, taskApp, watchFn } from './hands.ts';
+import { act, answer, ask, HandsError, holdCursor, instant, openSetup, pin, runTask, sayAtCursor, startHands, stop, taskApp, watchFn, watchTaskbar } from './hands.ts';
 import { tidy } from './dictate.ts';
 import { cloneReady, speakClone, startCloneVoice, transcribe, VoiceError } from './voice.ts';
 import { kokoroReady, speakKokoro, startKokoro } from './kokoro.ts';
@@ -112,14 +112,25 @@ function handleEvent(req: http.IncomingMessage, res: http.ServerResponse) {
 
 // Hold Fn: the page records while the key is down; on release it sends the audio to /dictate.
 // The app in front when you pressed it is where the text goes. A quick tap (under 0.3 s) is nothing.
+// On Windows the key is Ctrl+Win (native/win). BOB_SPIKE_TEXT (the Windows spike) skips the microphone and
+// pastes that fixed sentence on release, to test the hold key and paste on their own.
+const SPIKE = process.env.BOB_SPIKE_TEXT;
 let dictateApp = '', fnAt = 0;
 watchFn(async (what) => {
   if (what === 'down') {
     fnAt = Date.now();
-    broadcast({ dictate: 'start' });
+    if (!SPIKE) broadcast({ dictate: 'start' });
     dictateApp = (await act<{ app: string }>('target').catch(() => ({ app: '' }))).app;
-  } else broadcast({ dictate: what === 'up' && Date.now() - fnAt > 300 ? 'stop' : 'cancel' });
+    return;
+  }
+  const held = what === 'up' && Date.now() - fnAt > 300;
+  if (!SPIKE) return broadcast({ dictate: held ? 'stop' : 'cancel' });
+  if (held) act('paste', { text: SPIKE }).then(() => console.log(`[bob] spike: pasted into ${dictateApp || 'the front app'}`), (e) => console.error(`[bob] spike: ${e.message}`));
 });
+
+// Windows: where the taskbar's free strip is (native/win/src/zone.rs), for the shell to place the island.
+let taskbarShape: Record<string, unknown> = { mode: 'float', reason: 'not measured yet' };
+watchTaskbar((shape) => { taskbarShape = shape; });
 
 /** POST /dictate (body: 16 kHz mono WAV): transcribe, tidy for the front app, paste. -> {"text": "..."}. */
 function handleDictate(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -366,6 +377,14 @@ server.on('request', (req, res) => {
   if (req.method === 'POST' && path === '/settings') return void handleSettings(req, res);
   if (req.method === 'POST' && path === '/music') return void handleMusic(req, res);
   if (req.method === 'GET' && path === '/now') return handleNow(res);
+  if (req.method === 'GET' && path === '/taskbar') return sendJson(res, taskbarShape);
+  if (req.method === 'POST' && path === '/pin') {   // the Windows shell: its window, kept above the taskbar
+    readJson(req, 256).then(({ hwnd }) => {
+      if (typeof hwnd !== 'string' || !/^\d{1,20}$/.test(hwnd)) return res.writeHead(400).end();
+      pin(hwnd).then(() => res.writeHead(204).end(), (e) => res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message })));
+    });
+    return;
+  }
   if (req.method === 'POST' && path === '/notice') {   // the shell: a short line from Bob ("mic muted")
     readJson(req, 512).then(({ bubble }) => { if (typeof bubble === 'string' && bubble) broadcast({ session: 'ambient', bubble: bubble.slice(0, 40) }); res.writeHead(204).end(); });
     return;
@@ -430,6 +449,7 @@ server.listen(PORT, HOST, () => {
   ambient = startAmbient(broadcast);   // only once we own the port: a second server would double every reminder
   startCloneVoice();                   // same: one copy of the voice model in memory
   watchAgents(broadcast);              // Codex, Cursor, OpenCode, Copilot: no hooks, so a process scan
+  if (process.platform === 'win32') startHands();   // the hold-key hook and taskbar watch live in the helper
   console.log(`[bob] http://${HOST}:${PORT}`);
   if (APP) openApp();
 });

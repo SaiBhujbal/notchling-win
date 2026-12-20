@@ -115,13 +115,28 @@ if (inspect) document.body.classList.add('inspect');
 // Menu bar height = how tall the notch is. ponytail: no API reports the notch, so a ≥32 px menu bar
 // (notched MacBooks use 37–38) means a ~200 px notch; other screens get a floating pill instead.
 const menuBar = (screen as Screen & { availTop?: number }).availTop ?? 0;
-const BAR = Math.max(32, menuBar), NOTCH = menuBar >= 32 ? 200 : 0;
+// Windows has no notch and its taskbar is at the bottom: the island lives in the taskbar (see taskbar() below).
+const WINDOWS = (window as unknown as { bobDesktop?: { platform?: string } }).bobDesktop?.platform === 'win32';
+let BAR = WINDOWS ? 40 : Math.max(32, menuBar), NOTCH = !WINDOWS && menuBar >= 32 ? 200 : 0;
 island.style.setProperty('--bar', `${BAR}px`);
 island.style.setProperty('--notch', `${NOTCH}px`);
 island.classList.toggle('floating', !NOTCH);
+document.body.classList.toggle('taskbar', WINDOWS);
 let liveUntil = 0, zzz = false, liveKey = '';   // liveKey: the lasting line on show ('' = a message)
 // The right ear's widest: what the window (electron/main.mjs, 460 px) leaves beside the notch, or the left ear without one.
-const EAR_MAX = Math.min(260, NOTCH ? (innerWidth - NOTCH) / 2 : innerWidth - BAR - 12);
+let EAR_MAX = Math.min(260, NOTCH ? (innerWidth - NOTCH) / 2 : innerWidth - BAR - 12);
+// The left ear's least: half a bar, so the pill reads as a pill. In a narrow taskbar strip it is just his face.
+let EAR_MIN = BAR / 2;
+/** Windows: the shell (electron/main.mjs) sets window.bobTaskbar = {mode, width, bar} in DIP and calls this. */
+function taskbar() {
+  const t = (window as unknown as { bobTaskbar?: { mode: 'standard' | 'compact' | 'float'; width: number; bar: number } }).bobTaskbar;
+  if (!t) return;
+  BAR = Math.max(28, t.bar - 8);   // 4 px of taskbar above and below
+  island.style.setProperty('--bar', `${BAR}px`);
+  document.body.classList.toggle('float', t.mode === 'float');
+  EAR_MAX = t.mode === 'float' ? Math.min(260, innerWidth - BAR - 12) : t.mode === 'compact' ? 0 : Math.min(260, t.width - BAR);
+  EAR_MIN = t.mode === 'compact' ? 0 : BAR / 2;
+}
 // Room for the text: the ear less padding, badge and gap (42) and the mic dot with its margin (21) when it shows.
 const micRoom = () => (island.querySelector<HTMLElement>('.micdot')!.hidden ? 0 : 21);
 const textRoom = () => EAR_MAX - 42 - micRoom();
@@ -226,14 +241,17 @@ function layout() {
   // Right ear: the status line (badge 16 + gap 6 + text + padding 20); empty at rest.
   const tx = live.querySelector<HTMLElement>('.tx');
   const meta = live.querySelector<HTMLElement>('.meta');
-  const right = showLive ? Math.min(EAR_MAX, 42 + micRoom() + (tx?.scrollWidth ?? 0) + (meta ? meta.scrollWidth + 8 : 0)) : 0;
+  const right = showLive ? Math.min(Math.max(0, EAR_MAX), 42 + micRoom() + (tx?.scrollWidth ?? 0) + (meta ? meta.scrollWidth + 8 : 0)) : 0;
   // With a notch the ears match, so it stays centred over the camera; without one the pill just hugs its content.
-  const width = tall ? 420 : NOTCH ? NOTCH + 2 * Math.max(BAR, right) : BAR + Math.max(BAR / 2, right);
+  const width = tall ? 420 : NOTCH ? NOTCH + 2 * Math.max(BAR, right) : BAR + Math.max(EAR_MIN, right);
   island.style.setProperty('--w', `${width}px`);
   island.style.setProperty('--left', `${NOTCH ? (width - NOTCH) / 2 : BAR}px`);
   const h = tall ? BAR + panel.scrollHeight : BAR;
   island.style.setProperty('--h', `${h}px`);
-  document.documentElement.style.setProperty('--below', `${h}px`);   // the session tiles sit under the island, whatever its height
+  // Windows, docked: opened, he is wider than the strip, so he rises above the taskbar rather than cover Start.
+  const lift = WINDOWS && tall && !document.body.classList.contains('float') ? BAR + 10 : 0;
+  island.style.setProperty('--lift', `${lift}px`);
+  document.documentElement.style.setProperty('--below', `${h + lift}px`);   // the session tiles sit under the island, whatever its height
 }
 const card = document.getElementById('tiles')!;
 card.classList.toggle('floating', !NOTCH);
@@ -605,7 +623,7 @@ function shell() {
 }
 
 const api = {
-  root, bones, poser, say, play, hold, handle, presence, anim, time, prefs, shell, scene, camera, controls, face, openChat: () => { desktop?.focus(); openChat(true); }, talkByVoice, talkKey, setHandsFree, get handsFree() { return handsFree; },
+  root, bones, poser, say, play, hold, handle, presence, anim, time, prefs, shell, taskbar, scene, camera, controls, face, openChat: () => { desktop?.focus(); openChat(true); }, talkByVoice, talkKey, setHandsFree, get handsFree() { return handsFree; },
   render: () => renderer.render(scene, camera),
   get forced() { return forced; },
   setListen: (on: boolean) => { listen = on; },
@@ -615,6 +633,14 @@ export type Bob = typeof api;
 Object.assign(window, { bob: api }); // console debugging
 if (params.has('lab')) (await import('./lab')).lab(api);
 shell();
+taskbar();
+if (WINDOWS) {   // the keys shown under the island, as Windows has them
+  const keys = (...k: string[]) => k.map((t) => `<kbd>${t}</kbd>`).join('');
+  document.querySelector('#hint .talk')!.innerHTML = `${keys('Ctrl', 'Shift', 'Space')} hands-free`;
+  document.querySelector('#hint .stop')!.innerHTML = `<i></i>Listening · ${keys('Ctrl', 'Shift', 'Space')} to stop`;
+  document.querySelector('#hint > span:last-child')!.innerHTML = `Hold ${keys('Ctrl', 'Win')} to dictate`;
+  chatBox.querySelector<HTMLElement>('.mic')!.title = 'Talk (Ctrl+Shift+Space)';
+}
 
 let lastFrame = 0, frames = 0, fpsSince = 0;
 renderer.setAnimationLoop(() => {

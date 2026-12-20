@@ -25,13 +25,56 @@ const prefs = { muted: true, speak: false, sessions: true, provider: 'claude', .
 const save = () => fs.writeFileSync(stateFile, JSON.stringify(prefs));
 const BOB_HOME = process.env.BOB_HOME ?? path.join(os.homedir(), '.bob');
 const post = (route, body) => fetch(`${URL}${route}`, { method: 'POST', body: JSON.stringify(body) });
+const WINDOWS = process.platform === 'win32';
 
 function place() {
+  if (WINDOWS) return placeOnTaskbar();
   const { bounds } = screen.getPrimaryDisplay();
   win.setBounds({ x: Math.round(bounds.x + (bounds.width - WIN.width) / 2), y: bounds.y, ...WIN });
 }
 
-let win, tray;
+// Windows: the island sits in the taskbar's empty strip left of the centred icons, not at the top where it
+// would cover browser tabs. The helper measures the strip (native/win/src/zone.rs, physical pixels); here
+// it becomes DIP and a window whose bottom edge is the taskbar's. With no room it floats just above.
+let shape = { mode: 'float' };
+const dip = (r) => screen.screenToDipRect(null, { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top });
+function placeOnTaskbar() {
+  const d = screen.getPrimaryDisplay();
+  const bar = shape.bar ? dip(shape.bar) : null;
+  const docked = shape.mode !== 'float' && bar && shape.zone?.width > 0;
+  const zone = docked ? dip({ left: shape.zone.left, right: shape.zone.right, top: shape.bar.top, bottom: shape.bar.bottom }) : null;
+  const bottom = docked ? bar.y + bar.height : d.workArea.y + d.workArea.height;
+  const height = Math.min(WIN.height, bottom - d.bounds.y);
+  const x = docked ? zone.x : d.workArea.x + 12;
+  win.setBounds({ x: Math.round(x), y: Math.round(bottom - height), width: WIN.width, height: Math.round(height) });
+  const page = { mode: docked ? shape.mode : 'float', width: docked ? Math.round(zone.width) : 0, bar: bar ? Math.round(bar.height) : 48 };
+  win.webContents.executeJavaScript(`(window.bobTaskbar = ${JSON.stringify(page)}, window.bob?.taskbar?.())`).catch(() => {});
+  if (ready) applyVisibility();
+}
+/** Asks the server for the strip once a second, re-places on change, and (re)pins the window to the helper. */
+function watchTaskbar() {
+  let last = '', pinned = false;
+  const tick = async () => {
+    try {
+      const text = await (await fetch(`${URL}taskbar`)).text();
+      if (!pinned) {
+        const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
+        pinned = (await post('pin', { hwnd })).ok;
+      }
+      if (text !== last) { last = text; shape = JSON.parse(text); placeOnTaskbar(); }
+    } catch { pinned = false; }   // the server is starting or restarting: pin again when it's back
+  };
+  setInterval(tick, 1000).unref();
+  tick();
+}
+
+let win, tray, userHidden = false, ready = false;
+/** Shown unless you hid him, or (Windows) a full-screen app or presentation is in front. */
+function applyVisibility() {
+  const show = !userHidden && !shape.fullscreen;
+  if (show && !win.isVisible()) win.showInactive();
+  else if (!show && win.isVisible()) win.hide();
+}
 
 function createWindow() {
   win = new BrowserWindow({
@@ -49,10 +92,10 @@ function createWindow() {
   screen.on('display-added', place);
   screen.on('display-removed', place);
   win.webContents.on('context-menu', () => openMenu((m) => m.popup({ window: win })));
-  win.webContents.on('did-finish-load', () => { applyPrefs(); setTimeout(tellUpdate, 5000); });   // a reload missed the news
+  win.webContents.on('did-finish-load', () => { applyPrefs(); if (WINDOWS) placeOnTaskbar(); setTimeout(tellUpdate, 5000); });   // a reload missed the news
   // The server may still be starting (npm run dev launches both); retry until it answers.
   win.webContents.on('did-fail-load', () => setTimeout(() => win.loadURL(URL), 1000));
-  win.once('ready-to-show', () => win.showInactive());
+  win.once('ready-to-show', () => { ready = true; win.showInactive(); if (WINDOWS) watchTaskbar(); });
   win.loadURL(URL);
 }
 
@@ -89,7 +132,8 @@ function talk(how = 'talkKey') {
 // ⌥⇧M: mutes the Mac's microphone for every app (input volume 0), and gives the old level back after.
 const osa = (script) => new Promise((resolve) => execFile('osascript', ['-e', script], (err, out) => resolve(err ? '' : out.trim())));
 /** The mic's input level, 0 to 100; NaN when this mic has none macOS can set (AirPods, many USB mics). */
-const inputVolume = async () => { const out = await osa('input volume of (get volume settings)'); return /^\d+$/.test(out) ? Number(out) : NaN; };
+// ponytail: Windows has no osascript; muting every app's mic there needs the Core Audio API (a later phase).
+const inputVolume = async () => { if (WINDOWS) return NaN; const out = await osa('input volume of (get volume settings)'); return /^\d+$/.test(out) ? Number(out) : NaN; };
 async function toggleMic() {
   const now = await inputVolume();
   if (Number.isNaN(now)) return void post('notice', { bubble: "can't mute this mic" }).catch(() => {});
@@ -106,6 +150,10 @@ function permissions(server = {}) {
 const PANES = { microphone: 'Privacy_Microphone', accessibility: 'Privacy_Accessibility', screen: 'Privacy_ScreenCapture', camera: 'Privacy_Camera' };
 async function allow(kind) {
   // Never asked: macOS's own prompt. Asked and refused: only System Settings can change it.
+  if (WINDOWS) {   // no Accessibility or Screen Recording switch on Windows; mic and camera are in Settings › Privacy
+    if (kind === 'microphone' || kind === 'camera') shell.openExternal(`ms-settings:privacy-${kind === 'camera' ? 'webcam' : 'microphone'}`);
+    return;
+  }
   if ((kind === 'microphone' || kind === 'camera') && systemPreferences.getMediaAccessStatus(kind) === 'not-determined') return void systemPreferences.askForMediaAccess(kind);
   shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?${PANES[kind]}`);
 }
@@ -158,10 +206,10 @@ const ACTIONS = {
   allow,
   dance: () => post('event', { hook_event_name: 'BobDance' }).catch(() => {}),
   open: (url) => shell.openExternal(url),
-  report: () => shell.openExternal(`https://github.com/Souravdey777/notchling/issues/new?body=${encodeURIComponent(`Bob v${app.getVersion()} · macOS ${os.release()} · ${process.arch}\n\nWhat happened:\n`)}`),
+  report: () => shell.openExternal(`https://github.com/Souravdey777/notchling/issues/new?body=${encodeURIComponent(`Bob v${app.getVersion()} · ${WINDOWS ? 'Windows' : 'macOS'} ${os.release()} · ${process.arch}\n\nWhat happened:\n`)}`),
   log: () => shell.openPath(path.join(BOB_HOME, 'app.log')),
   lab: () => shell.openExternal(`${URL}?lab`),
-  hide: () => (win.isVisible() ? win.hide() : win.showInactive()),
+  hide: () => { userHidden = win.isVisible(); applyVisibility(); },
 };
 /** Tray click and right-click: read what's live (listening, the song, the timer, permissions), then show the menu. */
 async function openMenu(show) {
@@ -173,7 +221,7 @@ async function openMenu(show) {
     within(fetch(`${URL}now`).then((r) => r.json()), {}),
   ]);
   show(Menu.buildFromTemplate(menuItems({
-    version: app.getVersion(), update, listening, micMuted: mic === 0, micFixed: Number.isNaN(mic), visible: win.isVisible(),
+    version: app.getVersion(), platform: process.platform, update, listening, micMuted: mic === 0, micFixed: Number.isNaN(mic), visible: win.isVisible(),
     track: now.track ?? null, focusEnds: now.focusEnds ?? 0, prefs, perms: permissions(now.perms),
   }, ACTIONS)));
 }
@@ -210,7 +258,10 @@ app.on('will-quit', () => server?.kill());
 
 app.whenReady().then(() => {
   app.dock?.hide(); // lives in the island, not the Dock
-  tray = new Tray(nativeImage.createFromPath(path.join(import.meta.dirname, 'trayTemplate.png')));
+  // The Mac's black template icon vanishes on a dark Windows taskbar: use Bob's face there.
+  tray = new Tray(WINDOWS
+    ? nativeImage.createFromPath(path.join(import.meta.dirname, '../assets/icon/bob.png')).resize({ width: 16, height: 16 })
+    : nativeImage.createFromPath(path.join(import.meta.dirname, 'trayTemplate.png')));
   tray.setToolTip('Bob');
   tray.on('click', trayMenu);
   tray.on('right-click', trayMenu);

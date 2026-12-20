@@ -30,7 +30,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // ---- the native helper: built on first use, one long-lived process, one JSON line each way ----
 
 const SRC = path.join(import.meta.dirname, '../native/hands.swift');
-const BIN = path.join(import.meta.dirname, '../native/.build/bob-hands');
+const WIN = process.platform === 'win32';
+// On Windows the helper is native/win (Rust), built ahead of time by `npm run build:win-helper`.
+const BIN = process.env.BOB_HANDS_BIN || path.join(import.meta.dirname, WIN ? '../native/.build/bob-hands.exe' : '../native/.build/bob-hands');
 let proc: ChildProcess | undefined;
 let starting: Promise<ChildProcess> | undefined;
 let seq = 0;
@@ -47,22 +49,42 @@ let onFn: (what: 'down' | 'up' | 'cancel') => void = () => {};
 export const watchFn = (f: typeof onFn) => { onFn = f; };
 /** The helper watches Fn and Esc only while it runs: start one now (it may have just been restarted). */
 const watchFnAgain = () => { helper().catch(() => {}); };
+/** Windows: the taskbar's shape, whenever it changes (native/win/src/zone.rs has the fields). */
+let onTaskbar: (shape: Record<string, unknown>) => void = () => {};
+export const watchTaskbar = (f: typeof onTaskbar) => { onTaskbar = f; };
+/** Starts the helper now rather than on first use: on Windows it owns the hold-key hook and the taskbar watch. */
+export const startHands = () => helper().catch((e) => console.error(`[bob] ${e.message}`));
+/** Windows: the island's window, which the helper keeps above the taskbar (re-sent if the helper restarts). */
+let pinned = '';
+export const pin = (hwnd: string) => { pinned = hwnd; return act('pin', { hwnd }); };
+let restarts: number[] = [];
 
 async function helper(): Promise<ChildProcess> {
   if (proc && proc.exitCode === null) return proc;
   return (starting ??= (async () => {
-    if (!fs.existsSync(BIN) || fs.statSync(BIN).mtimeMs < fs.statSync(SRC).mtimeMs) {
+    if (WIN || process.env.BOB_HANDS_BIN) {
+      if (!fs.existsSync(BIN)) throw new HandsError("My hands aren't built: run `npm run build:win-helper` (needs Rust).");
+    } else if (!fs.existsSync(BIN) || fs.statSync(BIN).mtimeMs < fs.statSync(SRC).mtimeMs) {
       fs.mkdirSync(path.dirname(BIN), { recursive: true });
       await run('swiftc', ['-O', SRC, '-o', BIN]).catch(() => {
         throw new HandsError("I couldn't build my hands: install Xcode's command-line tools (xcode-select --install).");
       });
     }
     const p = spawn(BIN, [], { stdio: ['pipe', 'pipe', 'inherit'] });
+    // Blocked or unlaunchable (antivirus, permissions): report it instead of crashing the server.
+    p.on('error', (e) => {
+      console.error(`[bob] my hands couldn't start: ${e.message}`);
+      if (proc === p) proc = undefined;
+      for (const w of replies.values()) w.reject(new HandsError("My hands couldn't start."));
+      replies.clear();
+    });
+    p.stdin!.on('error', () => {});   // writes to a helper that died: its 'exit' or 'error' already rejected them
     readline.createInterface({ input: p.stdout! }).on('line', (line) => {
       let msg: Record<string, unknown>;
       try { msg = JSON.parse(line); } catch { return; }
       if (msg.event === 'stop') return onStop();
       if (msg.event === 'fn') return onFn(msg.cancel ? 'cancel' : msg.down ? 'down' : 'up');
+      if (msg.event === 'taskbar') { const { event: _, ...shape } = msg; return onTaskbar(shape); }
       const waiting = replies.get(msg.id as number);
       replies.delete(msg.id as number);
       if (msg.error) waiting?.reject(new HandsError(`My hands said: ${msg.error}`));
@@ -72,7 +94,11 @@ async function helper(): Promise<ChildProcess> {
       proc = undefined;
       for (const w of replies.values()) w.reject(new HandsError('My hands stopped unexpectedly.'));
       replies.clear();
+      // Windows: the hold key and the taskbar watch die with it, so bring it back (at most 3 times a minute).
+      restarts = restarts.filter((t) => Date.now() - t < 60_000);
+      if (WIN && restarts.length < 3) { restarts.push(Date.now()); setTimeout(startHands, 1000); }
     });
+    if (WIN && pinned) p.stdin!.write(JSON.stringify({ id: ++seq, op: 'pin', hwnd: pinned }) + '\n');
     proc = p;
     return p;
   })().finally(() => { starting = undefined; }));

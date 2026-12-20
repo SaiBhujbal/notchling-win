@@ -121,6 +121,22 @@
     #tiles[hidden] { display: none; }   /* display: flex above would override the hidden attribute */
     #mirror { position: fixed; top: calc(var(--below, var(--bar)) + 10px); left: 50%; transform: translateX(-50%) scaleX(-1); width: 220px; height: 150px;
               object-fit: cover; border-radius: 22px; background: #000; pointer-events: none; }
+    /* Windows (electron/main.mjs): the island sits in the taskbar's empty strip, left of the centred icons, with
+       its window's bottom on the taskbar's. So it hugs the bottom-left and everything opens upwards. */
+    body.taskbar #island { top: auto; bottom: calc(4px + var(--lift, 0px)); left: 0; transform: none; border-radius: calc(var(--bar) / 2);
+              transition: width .5s var(--spring), height .5s var(--spring), bottom .5s var(--spring), border-radius .5s var(--spring), box-shadow .4s; }
+    body.taskbar.float #island { bottom: calc(8px + var(--lift, 0px)); }
+    body.taskbar #island.tall, body.taskbar #island.floating.tall { border-radius: 22px; }
+    body.taskbar #island .bar { top: auto; bottom: 0; }
+    body.taskbar #island .face { top: auto; bottom: 4px; }
+    body.taskbar #island.tall .face { top: 16px; bottom: auto; }
+    body.taskbar #island .panel { top: auto; bottom: var(--bar); left: 0; transform: none; }
+    body.taskbar #hint { top: auto; bottom: calc(var(--below, var(--bar)) + 12px); left: 0; transform: translate(0, 6px); }
+    body.taskbar.hint-on #hint { transform: none; }
+    body.taskbar #tiles, body.taskbar #tiles.floating { top: auto; bottom: calc(var(--below, var(--bar)) + 14px); left: 0; transform: none;
+             justify-content: flex-start; transition: bottom .45s var(--spring); }
+    body.taskbar.hint-on #tiles { top: auto; bottom: calc(var(--below, var(--bar)) + 52px); }
+    body.taskbar #mirror { top: auto; bottom: calc(var(--below, var(--bar)) + 14px); left: 0; transform: scaleX(-1); }
     #tiles .tile { width: 104px; box-sizing: border-box; padding: 10px 12px 11px; border: 0; border-radius: 18px; cursor: pointer;
               display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; align-self: flex-start; text-align: left; font-family: inherit;
               color: #fff; background: #000; box-shadow: 0 0 0 1px rgba(255,255,255,.09);

@@ -12,7 +12,7 @@ vi.mock('../server/risk', async (real) => ({
   decide: vi.fn(async () => ({ consequential: false, question: '' })),
 }));
 
-const BIN = path.join(import.meta.dirname, '../native/.build/bob-hands');
+const BIN = path.join(import.meta.dirname, process.platform === 'win32' ? '../native/.build/bob-hands.exe' : '../native/.build/bob-hands');
 
 describe('hands', () => {
   it('scales screenshot pixels to screen points', () => {
