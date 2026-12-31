@@ -55,17 +55,20 @@ Categories 7 and 8 are where cleanup matters most. Categories 4 and 5 are where 
 - **One app at a time.** Quit every other dictation app before each run, including Bob's Phase 0 spike: it uses Ctrl+Win, the same key as Wispr. Give Handy and OpenWhispr their own hold keys.
 - **Same target app.** Paste every result into the same plain text box: Notepad, or the app you dictate into most. Wispr adapts its style to the app it detects, so don't switch targets between setups.
 - **Same dictionary everywhere.** Don't clear your Wispr dictionary: you're keeping Wispr, and you'd lose it. Write down its entries and add the same words to Handy and OpenWhispr instead, so every setup starts with the same vocabulary.
-- **Blind scoring.** Score the outputs without knowing which setup wrote them. In Excel or Google Sheets, put each output in a row with its setup in a separate column, add a column of `=RAND()`, sort by it, then hide the setup column until you finish scoring. Blinding is only partial: raw H0 output with its fillers is easy to recognise. The blinding still matters most where it works, between W, H1 and O.
+- **Blind scoring.** Score the outputs without knowing which setup wrote them. The scoring script (below) shuffles them and replaces setup names with random codes. Blinding is only partial: raw H0 output with its fillers is easy to recognise. The blinding still matters most where it works, between W, H1 and O.
 - **No tuning on the test clips.** Run H1 and O with their default cleanup prompts. If you later tune a prompt or model, judge the tuned version on a fresh set of clips: tuning on these 20 and re-scoring them would flatter the local setup.
 - **Order.** Run the setups in a different order for each half of the clips (W, H0, H1, O for clips 1 to 10; O, H1, H0, W for clips 11 to 20), so that warm-up or fatigue effects even out.
 
 ## Procedure
 
 1. Install VB-Audio Virtual Cable, Handy, OpenWhispr and Ollama, and pull the Qwen model. Download the models before you start timing anything.
-2. Record the 20 clips with your usual microphone. Save each as `clipNN.wav`, with a matching `clipNN.txt` holding the text you meant to produce, written as you would want it sent.
-3. For each setup and each clip: hold the setup's key, play the clip into the cable, release the key about half a second after the clip ends, wait for the paste, then copy the output into the results sheet.
-4. For latency, also dictate 5 clips live into each setup while recording the screen and microphone with Xbox Game Bar (Win+Alt+R). Game Bar records only the active window, so keep the target app focused, and turn on microphone recording in Game Bar's capture settings. Do one untimed dictation first in each setup, because the first one after a model loads is slower. In a video editor (Clipchamp comes with Windows 11), measure the time between the end of your voice and the text appearing. This is the one part that uses live speech, because replay timing through the cable is hard to see on video.
-5. Shuffle and code the outputs, score them blind, then unblind.
+2. Make a test folder, for example `%USERPROFILE%\bob-eval\`, with `clips` and `outputs` folders inside it. Record the 20 clips with your usual microphone and save each in `clips` as `clipNN.wav` (clip01 to clip20), with a matching `clipNN.txt` holding the text you meant to produce, written as you would want it sent.
+3. For each setup and each clip: hold the setup's key, play the clip into the cable, release the key about half a second after the clip ends, and wait for the paste. Keep one text file per setup in `outputs`, named after the setup's label (`W.txt`, `H0.txt`, `H1.txt`, `O.txt`, `H2.txt`). In it, put a line `## clip01`, then the pasted output under it, then `## clip02`, and so on. Paste outputs exactly as they came, even if they're empty or wrong.
+4. For latency, also dictate 5 clips live into each setup while recording the screen and microphone with Xbox Game Bar (Win+Alt+R). Game Bar records only the active window, so keep the target app focused, and turn on microphone recording in Game Bar's capture settings. Do one untimed dictation first in each setup, because the first one after a model loads is slower. In a video editor (Clipchamp comes with Windows 11), measure the time between the end of your voice and the text appearing. This is the one part that uses live speech, because replay timing through the cable is hard to see on video. Write the times in `latency.csv` in the test folder, one row per live clip, with the header `setup,seconds` and the same labels as the outputs files (`W,0.8`).
+5. Optionally, add `categories.csv` with the header `clip,category` (`clip01,chat`) to get results per category.
+6. In PowerShell, from the Bob folder, run `node scripts/voice-test.ts blind "$env:USERPROFILE\bob-eval"`. It writes a shuffled `scoresheet.csv` and a `key.csv` that matches codes to setups. Don't open `key.csv`. It refuses to run a second time so that a sheet you've started can't lose its key; use `--force` only if you haven't scored anything.
+7. Open `scoresheet.csv` in Excel or Google Sheets and fill in the score columns for every row, then save it as CSV under the same name.
+8. Run `node scripts/voice-test.ts report "$env:USERPROFILE\bob-eval"`. It checks the sheet for blanks, deleted rows and contradictions, then writes `report.md` with totals per setup, a rough word error rate, median latency and the decision rule's verdict. To change a threshold, pass it explicitly, for example `--sendable-gap 1 --max-latency 1.2`.
 
 ## Scoring each output
 
@@ -80,7 +83,7 @@ Categories 7 and 8 are where cleanup matters most. Categories 4 and 5 are where 
 
 Meaning errors and overreach matter more than edit counts. A missing comma is an edit; "don't deploy" turning into "deploy" is a meaning error.
 
-Results sheet columns: `clip, category, code, setup (fill after unblinding), sendable, edits, meaning_errors, formatting, overreach, latency_s, notes`.
+In the score sheet, write `y` or `n` for sendable and overreach, whole numbers for edits and meaning errors, and `pass`, `fail` or nothing (not applicable) for formatting. Blank edits count as 0 when the output is sendable; blank meaning errors count as 0 and blank overreach as `n`. The report refuses a row marked sendable that also has edits or meaning errors.
 
 ## Reading the results
 
